@@ -50,6 +50,7 @@ describe("classifyLimit", () => {
     ["zai-coding-cn", '429: {"error":{"code":"1308","message":"Usage limit reached"}}'],
     ["claude-subscription", "insufficient_quota"],
     ["claude-subscription", "Claude Code returned an error result: authentication failed"],
+    ["claude-subscription", "Claude Code returned an error result: Fable 5 requires usage credits. You've hit your monthly spend limit."],
     ["anthropic", "You've hit your session limit · resets 5:50pm (Australia/Adelaide)"],
   ])("does not assign a foreign or unsupported limit to %s: %s", (provider, errorMessage) => {
     expect(classifyLimit({ provider, stopReason: "error", errorMessage })).toBeNull();
@@ -64,6 +65,35 @@ describe("classifyLimit", () => {
     expect(classifyLimit({ provider: "claude-subscription", stopReason: "error", errorMessage: "You've hit your session limit · resets 5:50pm (Australia/Adelaide)" }, now)).toEqual({
       kind: "subscription", resetAt: Date.parse("2026-10-21T07:20:00Z"), resetKey: "Australia/Adelaide:5:50:pm",
     });
+  });
+
+  test.each([
+    ["2026-12-21T02:06:50Z", "You've hit your org's monthly spend limit · run /usage-credits to raise it, or visit https://claude.ai/admin-settings/usage · your session limit resets 1:20pm (Australia/Adelaide)", "2026-12-21T02:50:00Z", "Australia/Adelaide:1:20:pm"],
+    ["2026-10-26T05:52:05Z", "You've hit your weekly limit · resets Oct 27 at 7:30pm (Australia/Adelaide)", "2026-10-27T09:00:00Z", "Australia/Adelaide:7:30:pm"],
+    ["2026-10-26T23:36:48Z", "You've hit your weekly limit · resets 7:30pm (Australia/Adelaide)", "2026-10-27T09:00:00Z", "Australia/Adelaide:7:30:pm"],
+    ["2026-11-17T02:57:34Z", "You've hit your session limit · resets 2:10pm (Australia/Adelaide)", "2026-11-17T03:40:00Z", "Australia/Adelaide:2:10:pm"],
+  ])("recognises the Claude limit received at %s: %s", (at, errorMessage, reset, resetKey) => {
+    expect(classifyLimit({ provider: "claude-subscription", stopReason: "error", errorMessage: `Claude Code returned an error result: ${errorMessage}` }, Date.parse(at))).toEqual({
+      kind: "subscription", resetAt: Date.parse(reset), resetKey,
+    });
+  });
+
+  test.each([
+    ["You've hit your session limit · resets 3pm (Europe/London) · progress saved", "2026-12-21T15:00:00Z", "Europe/London:3:0:pm"],
+    ["You've hit your Opus limit · resets Jan 2, 2027 at 9am (UTC)", "2027-01-02T09:00:00Z", "UTC:9:0:am"],
+    ["You've hit your Sonnet limit · resets Dec 24, 9:15am (America/New_York)", "2026-12-24T14:15:00Z", "America/New_York:9:15:am"],
+    ["You've hit your limit · resets 11pm (Asia/Tokyo)", "2026-12-21T14:00:00Z", "Asia/Tokyo:11:0:pm"],
+    ["You've hit your team's shared budget · ask your admin to raise it at https://claude.ai/admin-settings/usage · your weekly limit resets Dec 23 at 10am (Australia/Adelaide)", "2026-12-22T23:30:00Z", "Australia/Adelaide:10:0:am"],
+  ])("reads the reset in Claude Code's limit template: %s", (errorMessage, reset, resetKey) => {
+    const now = Date.parse("2026-12-21T04:25:00Z");
+    expect(classifyLimit({ provider: "claude-subscription", stopReason: "error", errorMessage }, now)).toEqual({
+      kind: "subscription", resetAt: Date.parse(reset), resetKey,
+    });
+  });
+
+  test("a dated Claude reset that has passed is not moved to a later date", () => {
+    const now = Date.parse("2026-10-28T00:00:00Z");
+    expect(classifyLimit({ provider: "claude-subscription", stopReason: "error", errorMessage: "You've hit your weekly limit · resets Oct 27 at 7:30pm (Australia/Adelaide)" }, now)?.resetAt).toBe(Date.parse("2026-10-27T09:00:00Z"));
   });
 
   test("resolves the timezone supplied by the provider, not a hard-coded Adelaide timezone", () => {
@@ -81,6 +111,8 @@ describe("classifyLimit", () => {
     expect(classifyLimit({ provider: "claude-subscription", stopReason: "error", errorMessage: "You've hit your session limit" })).toEqual({ kind: "subscription" });
     expect(classifyLimit({ provider: "claude-subscription", stopReason: "error", errorMessage: "You've hit your session limit · resets soon" })).toEqual({ kind: "subscription" });
     expect(classifyLimit({ provider: "claude-subscription", stopReason: "error", errorMessage: "You've hit your session limit · resets 5:50pm (Invalid/Zone)" })).toEqual({ kind: "subscription" });
+    expect(classifyLimit({ provider: "claude-subscription", stopReason: "error", errorMessage: "You've hit your weekly limit · resets Feb 30 at 9am (UTC)" })).toEqual({ kind: "subscription" });
+    expect(classifyLimit({ provider: "claude-subscription", stopReason: "error", errorMessage: "Claude Code returned an error result: You've hit your org's monthly spend limit · run /usage-credits to ask your admin for a higher limit" })).toEqual({ kind: "subscription" });
   });
 
   test("uses the next existing local time across DST changes", () => {

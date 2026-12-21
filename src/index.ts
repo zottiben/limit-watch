@@ -88,7 +88,7 @@ export function createLimitWatch(clock?: WaitClock) {
       if (!message) return;
       const owner = currentOwner(ctx);
       if (!owner) return;
-      const limit = classifyLimit(message);
+      const limit = classifyLimit(message, clock?.now());
       if (wait.state.phase === "attempting") {
         const nextState = wait.afterAttempt(owner, limit
           ? { kind: "limited", resetAt: limit.resetAt, resetKey: limit.resetKey }

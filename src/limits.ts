@@ -14,6 +14,10 @@ const openAiBudgetSignals = [
   /^out of budget\b/i,
 ];
 
+const HOUR = 60 * 60_000;
+const months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+const claudeReset = /^(?:([a-z]{3}) (\d{1,2})(?:, (\d{4}))?(?:,| at) )?(\d{1,2})(?::(\d{2}))?\s*(am|pm) \(([^()]{1,64})\)$/i;
+
 /** Recognise only verified terminal exhaustion for the matching account mode. */
 export function classifyLimit(
   message: Pick<AssistantMessage, "provider" | "stopReason" | "errorMessage">,
@@ -23,16 +27,13 @@ export function classifyLimit(
 
   const error = message.errorMessage.trim().replace(/^Error:\s*/i, "");
   if (message.provider === "claude-subscription") {
-    if (!/^(?:Claude Code returned an error result:\s*)?You've hit your session limit(?:\s*[·•-]\s*resets\b.*)?$/i.test(error)) return null;
-    const result = /^(?:Claude Code returned an error result:\s*)?You've hit your session limit\s*[·•-]\s*resets\s+(\d{1,2}):(\d{2})\s*(am|pm)\s*\(([^()]{1,64})\)$/i.exec(error);
-    if (!result) return { kind: "subscription" };
-    const hour = Number(result[1]);
-    const minute = Number(result[2]);
-    const zone = result[4];
-    const resetAt = parseNextLocalReset(hour, minute, result[3].toLowerCase(), zone, now);
-    return resetAt === null ? { kind: "subscription" } : {
-      kind: "subscription", resetAt, resetKey: `${zone}:${hour}:${minute}:${result[3].toLowerCase()}`,
-    };
+    const result = error.replace(/^Claude Code returned an error result:\s*/i, "");
+    if (!/^You've hit your \S/i.test(result)) return null;
+    const reset = result.split(/\s+[·•-]\s+/).slice(1)
+      .map((segment) => /^(?:your .+ )?resets (.+)$/i.exec(segment)?.[1])
+      .find((label) => label !== undefined);
+    const stated = reset === undefined ? null : parseClaudeReset(reset, now);
+    return stated === null ? { kind: "subscription" } : { kind: "subscription", ...stated };
   }
   if (message.provider === "openai-codex" && chatgptSignals.some((signal) => signal.test(error))) {
     return { kind: "subscription" };
@@ -78,23 +79,54 @@ function parseStatedReset(message: string): number | null {
   return Number.isFinite(timestamp) ? timestamp : null;
 }
 
-function parseNextLocalReset(hour: number, minute: number, meridiem: string, zone: string, now: number): number | null {
-  if (hour < 1 || hour > 12 || minute < 0 || minute > 59 || !Number.isFinite(now)) return null;
+function parseClaudeReset(label: string, now: number): { resetAt: number; resetKey: string } | null {
+  const result = claudeReset.exec(label);
+  if (!result || !Number.isFinite(now)) return null;
+  const [, monthName, dayText, yearText, hourText, minuteText = "0", meridiemText, zone] = result;
+  const hour = Number(hourText);
+  const minute = Number(minuteText);
+  const meridiem = meridiemText.toLowerCase();
+  const month = monthName === undefined ? undefined : months.indexOf(monthName.toLowerCase()) + 1;
+  if (hour < 1 || hour > 12 || minute > 59 || month === 0) return null;
+  const local = zoneClock(zone);
+  if (!local) return null;
+  const target = { hour: hour % 12 + (meridiem === "pm" ? 12 : 0), minute };
+  let resetAt: number | null;
+  if (month === undefined) {
+    resetAt = firstLocalTime(local, now, now + 49 * HOUR, (time) => time.hour === target.hour && time.minute === target.minute);
+  } else {
+    const year = yearText === undefined ? local(now).year : Number(yearText);
+    const day = Number(dayText);
+    const wall = Date.UTC(year, month - 1, day, target.hour, target.minute);
+    resetAt = firstLocalTime(local, wall - 15 * HOUR, wall + 15 * HOUR, (time) =>
+      time.year === year && time.month === month && time.day === day && time.hour === target.hour && time.minute === target.minute);
+  }
+  return resetAt === null ? null : { resetAt, resetKey: `${zone}:${hour}:${minute}:${meridiem}` };
+}
+
+type LocalTime = { year: number; month: number; day: number; hour: number; minute: number };
+
+function zoneClock(zone: string): ((time: number) => LocalTime) | null {
   let formatter: Intl.DateTimeFormat;
   try {
-    formatter = new Intl.DateTimeFormat("en-US", { timeZone: zone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+    formatter = new Intl.DateTimeFormat("en-US", {
+      timeZone: zone, year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+    });
   } catch (error) {
     if (error instanceof RangeError) return null;
     throw error;
   }
-  const targetHour = hour % 12 + (meridiem === "pm" ? 12 : 0);
-  const start = Math.floor(now / 60_000) * 60_000 + 60_000;
+  return (time) => {
+    const parts = new Map(formatter.formatToParts(time).map((part) => [part.type, Number(part.value)]));
+    const part = (type: Intl.DateTimeFormatPartTypes) => parts.get(type) ?? Number.NaN;
+    return { year: part("year"), month: part("month"), day: part("day"), hour: part("hour"), minute: part("minute") };
+  };
+}
+
+function firstLocalTime(local: (time: number) => LocalTime, from: number, to: number, matches: (time: LocalTime) => boolean): number | null {
   // The first occurrence is the next stated local time, including across DST changes.
-  for (let candidate = start; candidate <= now + 49 * 60 * 60_000; candidate += 60_000) {
-    const parts = formatter.formatToParts(candidate);
-    const localHour = Number(parts.find((part) => part.type === "hour")?.value);
-    const localMinute = Number(parts.find((part) => part.type === "minute")?.value);
-    if (localHour === targetHour && localMinute === minute) return candidate;
+  for (let candidate = Math.floor(from / 60_000) * 60_000 + 60_000; candidate <= to; candidate += 60_000) {
+    if (matches(local(candidate))) return candidate;
   }
   return null;
 }

@@ -37,7 +37,7 @@ function isExtensionUIContext(value: unknown): value is ExtensionUIContext {
     "setStatus" in value && typeof value.setStatus === "function";
 }
 
-function response(model: { provider: string; id: string }, errorMessage?: string, emitStart = true) {
+function response(model: { provider: string; id: string }, timestamp: number, errorMessage?: string, emitStart = true) {
   const message: AssistantMessage = {
     role: "assistant",
     content: errorMessage ? [] : [{ type: "text", text: "done" }],
@@ -50,7 +50,7 @@ function response(model: { provider: string; id: string }, errorMessage?: string
     },
     stopReason: errorMessage ? "error" : "stop",
     errorMessage,
-    timestamp: Date.now(),
+    timestamp,
   };
   const stream = createAssistantMessageEventStream();
   if (emitStart) stream.push({ type: "start", partial: message });
@@ -92,7 +92,7 @@ async function withSession(
           baseUrl: model.baseUrl,
           apiKey: "limit-watch-test-no-network",
           models: [model],
-          streamSimple: (selected) => response(selected, replies[callCount++], emitStart),
+          streamSimple: (selected) => response(selected, clock.now(), replies[callCount++], emitStart),
         }),
       ],
     });
@@ -178,6 +178,22 @@ describe("Pi extension lifecycle", () => {
       await afterNextSettlement(session, () => clock.advanceTo(Date.parse("2026-10-21T07:20:00Z")));
       expect(calls()).toBe(2);
       expect(session.sessionManager.getSessionId()).toBe(id);
+      expect(session.getLastAssistantText()).toBe("done");
+      expect(clock.pending).toBe(0);
+    }, undefined, "claude-subscription");
+  });
+
+  test("a Claude org spend-limit error resumes when its stated session limit resets", async () => {
+    const error = "Claude Code returned an error result: You've hit your org's monthly spend limit · run /usage-credits to raise it, or visit https://claude.ai/admin-settings/usage · your session limit resets 1:20pm (Australia/Adelaide)";
+    await withSession((clock) => {
+      clock.nowMs = Date.parse("2026-12-21T02:06:50Z");
+      return [error, undefined];
+    }, async ({ clock, calls, session }) => {
+      await session.prompt("Finish the task");
+      expect(calls()).toBe(1);
+      expect(clock.pending).toBe(1);
+      await afterNextSettlement(session, () => clock.advanceTo(Date.parse("2026-12-21T02:50:00Z")));
+      expect(calls()).toBe(2);
       expect(session.getLastAssistantText()).toBe("done");
       expect(clock.pending).toBe(0);
     }, undefined, "claude-subscription");
