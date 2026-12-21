@@ -1,6 +1,6 @@
 {
   "name": "limit-watch",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "private": false,
   "description": "Live-session subscription and API budget recovery for Pi.",
   "pi": {

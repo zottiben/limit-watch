@@ -16,7 +16,7 @@ A public Pi extension that watches subscription and API usage limits and resumes
 - Dev server: none; the extension runs inside Pi.
 - Install dependencies: `bun install`; typecheck: `bun run typecheck`; tests: `bun run test`; combined gate: `bun run check`. No lint script yet.
 - Build / codegen: none; Pi loads `src/index.ts` directly via the package's `pi.extensions` manifest.
-- Release: TODO; do not assume the release process from the reference project.
+- Release: run `bun run check`, set `package.json` `version`, commit `chore: release vX.Y.Z`, push `main`, then `gh release create vX.Y.Z --target <sha>` (creates the tag; no CI runs). Unpinned git installs get it with `pi update`; `git:github.com/zottiben/limit-watch@vX.Y.Z` pins it.
 
 ## Design
 
